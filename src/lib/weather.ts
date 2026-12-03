@@ -1,6 +1,16 @@
 // サーバー（Route Handler）と画面の両方で使う、型と「天気の見せ方」の定義。
 // ここには API キーなどの秘密の情報を置かない。
 
+// 3時間ごとの予報 1 つぶん（傘・洗濯の判定に使う）
+export type HourWeather = {
+  hour: number; // その都市の現地時刻（0〜23 時）
+  conditionId: number;
+  pop: number; // 降水確率 %
+  humidity: number; // %
+  temp: number; // ℃
+  wind: number; // 風速 m/s
+};
+
 // 1日ぶんの天気（画面に出す形にまとめたもの）
 export type DayWeather = {
   date: string; // その都市の現地日付 "YYYY-MM-DD"
@@ -12,11 +22,14 @@ export type DayWeather = {
   tempMin: number;
   humidity: number; // %
   pop: number; // 降水確率 %
+  hours: HourWeather[]; // その日の 3 時間ごとの予報（今日は、これから先のぶんだけ）
 };
 
 // Route Handler が返す JSON の形
 export type WeatherResponse = {
   cityName: string;
+  lat: number; // お気に入りに保存するための緯度・経度
+  lon: number;
   days: DayWeather[];
 };
 

@@ -1,11 +1,13 @@
 "use client";
 
 // 天気予報アプリの画面。
-// 検索・現在地ボタン・カレンダー・天気の表示、の4つだけを置いている。
+// 検索・現在地ボタン・お気に入り・カレンダー・天気の表示・傘と洗濯の目安を置いている。
 // 天気のデータは自分のサーバーの /api/weather から受け取る（API キーはブラウザに来ない）。
 import { useRef, useState, type FormEvent } from "react";
+import AdviceCard from "@/components/AdviceCard";
 import Calendar from "@/components/Calendar";
 import WeatherCard from "@/components/WeatherCard";
+import { isSamePlace, useFavorites, type Favorite } from "@/lib/favorites";
 import type { WeatherError, WeatherResponse } from "@/lib/weather";
 
 export default function Home() {
@@ -16,8 +18,10 @@ export default function Home() {
   const [error, setError] = useState("");
   // 連続で押されたとき、古い結果で上書きしないための番号
   const requestId = useRef(0);
+  const { favorites, add: addFavorite, remove: removeFavorite } = useFavorites();
 
-  async function loadWeather(query: string) {
+  // nameOverride: お気に入りから開いたときは、保存した名前で出す
+  async function loadWeather(query: string, nameOverride?: string) {
     const id = ++requestId.current;
     setLoading(true);
     setError("");
@@ -29,7 +33,7 @@ export default function Home() {
         setError("message" in data ? data.message : "天気を取得できませんでした。");
         return;
       }
-      setWeather(data);
+      setWeather(nameOverride ? { ...data, cityName: nameOverride } : data);
       // 前にえらんでいた日がまだ予報にあれば、その日のまま。なければ今日にする
       setSelectedDate((prev) => (data.days.some((d) => d.date === prev) ? prev : data.days[0].date));
     } catch {
@@ -74,7 +78,20 @@ export default function Home() {
     );
   }
 
+  function handleOpenFavorite(favorite: Favorite) {
+    setCity(favorite.name);
+    loadWeather(new URLSearchParams({ lat: String(favorite.lat), lon: String(favorite.lon) }).toString(), favorite.name);
+  }
+
   const selectedDay = weather?.days.find((d) => d.date === selectedDate);
+  const isFavorite = weather !== null && favorites.some((f) => isSamePlace(f, weather));
+
+  function handleToggleFavorite() {
+    if (!weather) return;
+    const favorite = { name: weather.cityName, lat: weather.lat, lon: weather.lon };
+    if (isFavorite) removeFavorite(favorite);
+    else addFavorite(favorite);
+  }
 
   return (
     <main className="mx-auto w-full max-w-xl flex-1 px-4 py-6 sm:py-10">
@@ -113,6 +130,37 @@ export default function Home() {
         <span aria-hidden="true">📍</span>現在地の天気を見る
       </button>
 
+      {/* お気に入り（押すとすぐその都市の天気を出す。✕で削除） */}
+      {favorites.length > 0 && (
+        <section aria-labelledby="favorites-title" className="mt-4">
+          <h2 id="favorites-title" className="mb-2 text-base font-bold">
+            <span aria-hidden="true">★ </span>お気に入り
+          </h2>
+          <ul className="flex flex-wrap gap-2">
+            {favorites.map((f) => (
+              <li key={`${f.lat},${f.lon}`} className="flex overflow-hidden rounded-xl border-2 border-amber-400 bg-white">
+                <button
+                  type="button"
+                  onClick={() => handleOpenFavorite(f)}
+                  disabled={loading}
+                  className="min-h-11 max-w-56 truncate px-4 text-base font-bold hover:bg-amber-50 disabled:opacity-60"
+                >
+                  {f.name}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => removeFavorite(f)}
+                  aria-label={`${f.name}をお気に入りから削除`}
+                  className="min-h-11 min-w-11 border-l-2 border-amber-400 text-base text-slate-700 hover:bg-red-50 hover:text-red-800"
+                >
+                  <span aria-hidden="true">✕</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {/* 読み込み中・エラー */}
       <div className="mt-4" aria-live="polite">
         {loading && (
@@ -135,7 +183,21 @@ export default function Home() {
       {/* 天気の表示とカレンダー */}
       {weather && selectedDay ? (
         <div className={`mt-4 flex flex-col gap-4 ${loading ? "opacity-50" : ""}`}>
+          <button
+            type="button"
+            onClick={handleToggleFavorite}
+            aria-pressed={isFavorite}
+            className={`flex min-h-11 items-center justify-center gap-2 rounded-xl border-2 px-4 text-base font-bold ${
+              isFavorite
+                ? "border-amber-500 bg-amber-100 text-amber-900 hover:bg-amber-200"
+                : "border-slate-400 bg-white text-slate-800 hover:bg-slate-50"
+            }`}
+          >
+            <span aria-hidden="true">{isFavorite ? "★" : "☆"}</span>
+            {isFavorite ? "お気に入りに登録ずみ（押すと外す）" : `${weather.cityName}をお気に入りに追加`}
+          </button>
           <WeatherCard cityName={weather.cityName} day={selectedDay} />
+          <AdviceCard day={selectedDay} />
           <Calendar
             availableDates={weather.days.map((d) => d.date)}
             selectedDate={selectedDate}
