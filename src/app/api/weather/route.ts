@@ -2,10 +2,18 @@
 // ブラウザはこの /api/weather を呼ぶだけなので、API キーはブラウザに届かない。
 //
 // 呼び方:
-//   /api/weather?city=東京        … 都市名で検索
-//   /api/weather?lat=35.6&lon=139.7 … 緯度・経度（現在地）で検索
+//   /api/weather?city=東京        … 都市名で検索（合いそうな候補が複数あれば candidates を返す）
+//   /api/weather?lat=35.6&lon=139.7 … 緯度・経度（現在地・お気に入り・候補から選んだとき）で検索
 import type { NextRequest } from "next/server";
-import type { DayWeather, HourWeather, WeatherError, WeatherResponse } from "@/lib/weather";
+import { capitalPlace, choosePlace, nameScore, parseQuery, prefectureOf, type ScoredPlace } from "@/lib/places";
+import {
+  placeLabel,
+  type CandidatesResponse,
+  type DayWeather,
+  type HourWeather,
+  type WeatherError,
+  type WeatherResponse,
+} from "@/lib/weather";
 
 const BASE = "https://api.openweathermap.org";
 
@@ -27,7 +35,14 @@ type OwmForecastItem = {
   wind: { speed: number };
 };
 type OwmForecast = { list: OwmForecastItem[] };
-type OwmGeo = { name: string; local_names?: Record<string, string>; lat: number; lon: number };
+type OwmGeo = {
+  name: string;
+  local_names?: Record<string, string>;
+  lat: number;
+  lon: number;
+  country: string;
+  state?: string;
+};
 
 // エラーを日本語のメッセージで返す
 function errorJson(message: string, status: number) {
@@ -61,6 +76,46 @@ async function owmFetch<T>(path: string, params: Record<string, string>, apiKey:
   const res = await fetch(url);
   if (!res.ok) throw new OwmError(res.status);
   return (await res.json()) as T;
+}
+
+// ---- 都市名の検索（どの候補を選ぶかのルールは src/lib/places.ts） ----
+type ParsedQuery = ReturnType<typeof parseQuery>;
+
+// Geocoding の候補に、都道府県（日本）か州・国（外国）と、点数を付ける
+async function scoreGeo(geo: OwmGeo[], parsed: ParsedQuery): Promise<ScoredPlace[]> {
+  return Promise.all(
+    geo.map(async (g) => {
+      const score = nameScore(parsed.term, [g.name, g.local_names?.ja ?? ""].filter(Boolean));
+      const isJapan = g.country === "JP";
+      const region = isJapan ? await prefectureOf(g.lat, g.lon) : [g.state, g.country].filter(Boolean).join(", ") || null;
+      let total = score;
+      if (parsed.prefecture && region === parsed.prefecture.name) total += 1;
+      if (isJapan) total += 0.5; // 日本を優先
+      return { name: g.local_names?.ja ?? g.name, region, lat: g.lat, lon: g.lon, score: total };
+    }),
+  );
+}
+
+async function searchPlaces(city: string, apiKey: string) {
+  const parsed = parseQuery(city);
+  // 都道府県名（「沖縄」「北海道」など）なら、県庁所在地に決める（ほかの候補より必ず点が高いので、探さなくてよい）
+  if (parsed.exact && parsed.prefecture) return choosePlace([capitalPlace(parsed.prefecture)]);
+
+  const geocode = (q: string) => owmFetch<OwmGeo[]>("/geo/1.0/direct", { q, limit: "5" }, apiKey);
+
+  // 都道府県名つき（「東京都府中市」など）なら、地名だけでも探す
+  const queries = parsed.prefecture ? [city, parsed.term] : [city];
+  const geo = (await Promise.all(queries.map(geocode))).flat();
+  let places = await scoreGeo(geo, parsed);
+  const result = choosePlace(places);
+
+  // 「札幌」のように「市」がないと見つからない地名や、「府中」のように候補をしぼれないときは、
+  // 「札幌市」「府中市」でも探して候補に加える
+  if ((!result || "candidates" in result) && !/[市区町村]$/.test(parsed.term)) {
+    places = [...places, ...(await scoreGeo(await geocode(`${parsed.term}市`), parsed))];
+    return choosePlace(places);
+  }
+  return result;
 }
 
 // UNIX 時刻を、その都市の現地日付 "YYYY-MM-DD" にする
@@ -162,17 +217,20 @@ export async function GET(request: NextRequest) {
       if (city.length > 100) return errorJson("都市名が長すぎます。", 400);
 
       // 都市名 → 緯度・経度（Geocoding API。無料プランで使える）
-      // 「東京」「大阪」のような日本語の都市名でも見つけやすくするために使う
-      const places = await owmFetch<OwmGeo[]>("/geo/1.0/direct", { q: city, limit: "1" }, apiKey);
-      if (places.length === 0) {
+      const result = await searchPlaces(city, apiKey);
+      if (!result) {
         return errorJson(
-          `「${city}」という都市が見つかりませんでした。字が合っているか確かめるか、「東京」「Osaka」のように入れてみてください。`,
+          `「${city}」という都市が見つかりませんでした。字が合っているか確かめるか、「那覇市」「Osaka」のように入れてみてください。`,
           404,
         );
       }
-      lat = places[0].lat;
-      lon = places[0].lon;
-      cityName = places[0].local_names?.ja ?? places[0].name;
+      // 合いそうな候補が複数あるときは、天気は取らずに候補を返して選んでもらう
+      if ("candidates" in result) {
+        return Response.json({ candidates: result.candidates } satisfies CandidatesResponse);
+      }
+      lat = result.place.lat;
+      lon = result.place.lon;
+      cityName = placeLabel(result.place);
     } else if (latParam && lonParam) {
       lat = Number(latParam);
       lon = Number(lonParam);

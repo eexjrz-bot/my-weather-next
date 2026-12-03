@@ -1,14 +1,20 @@
 "use client";
 
 // 天気予報アプリの画面。
-// 検索・現在地ボタン・お気に入り・カレンダー・天気の表示・傘と洗濯の目安を置いている。
+// 検索・現在地ボタン・お気に入り・候補えらび・カレンダー・天気の表示・傘と洗濯の目安を置いている。
 // 天気のデータは自分のサーバーの /api/weather から受け取る（API キーはブラウザに来ない）。
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import AdviceCard from "@/components/AdviceCard";
 import Calendar from "@/components/Calendar";
 import WeatherCard from "@/components/WeatherCard";
 import { isSamePlace, useFavorites, type Favorite } from "@/lib/favorites";
-import type { WeatherError, WeatherResponse } from "@/lib/weather";
+import {
+  placeLabel,
+  type CandidatesResponse,
+  type Place,
+  type WeatherError,
+  type WeatherResponse,
+} from "@/lib/weather";
 
 export default function Home() {
   const [city, setCity] = useState("");
@@ -18,6 +24,9 @@ export default function Home() {
   const [error, setError] = useState("");
   // 連続で押されたとき、古い結果で上書きしないための番号
   const requestId = useRef(0);
+  // 検索で合いそうな場所が複数あったときの候補
+  const [candidates, setCandidates] = useState<Place[] | null>(null);
+  const candidatesTitle = useRef<HTMLHeadingElement>(null);
   const { favorites, add: addFavorite, remove: removeFavorite } = useFavorites();
 
   // nameOverride: お気に入りから開いたときは、保存した名前で出す
@@ -25,12 +34,17 @@ export default function Home() {
     const id = ++requestId.current;
     setLoading(true);
     setError("");
+    setCandidates(null);
     try {
       const res = await fetch(`/api/weather?${query}`);
-      const data = (await res.json()) as WeatherResponse | WeatherError;
+      const data = (await res.json()) as WeatherResponse | CandidatesResponse | WeatherError;
       if (id !== requestId.current) return;
       if (!res.ok || "message" in data) {
         setError("message" in data ? data.message : "天気を取得できませんでした。");
+        return;
+      }
+      if ("candidates" in data) {
+        setCandidates(data.candidates);
         return;
       }
       setWeather(nameOverride ? { ...data, cityName: nameOverride } : data);
@@ -82,6 +96,15 @@ export default function Home() {
     setCity(favorite.name);
     loadWeather(new URLSearchParams({ lat: String(favorite.lat), lon: String(favorite.lon) }).toString(), favorite.name);
   }
+
+  function handleSelectCandidate(place: Place) {
+    loadWeather(new URLSearchParams({ lat: String(place.lat), lon: String(place.lon) }).toString(), placeLabel(place));
+  }
+
+  // 候補が出たら、見出しに移動して「どこの天気を見ますか？」を読み上げる
+  useEffect(() => {
+    if (candidates) candidatesTitle.current?.focus();
+  }, [candidates]);
 
   const selectedDay = weather?.days.find((d) => d.date === selectedDate);
   const isFavorite = weather !== null && favorites.some((f) => isSamePlace(f, weather));
@@ -180,6 +203,32 @@ export default function Home() {
         )}
       </div>
 
+      {/* 合いそうな場所が複数あったときの候補 */}
+      {!loading && candidates && (
+        <section aria-labelledby="candidates-title" className="mt-4 rounded-2xl border-2 border-blue-700 bg-white p-4">
+          <h2 id="candidates-title" ref={candidatesTitle} tabIndex={-1} className="text-lg font-bold">
+            <span aria-hidden="true">📍 </span>どこの天気を見ますか？
+          </h2>
+          <ul className="mt-3 flex flex-col gap-2">
+            {candidates.map((place) => (
+              <li key={`${place.lat},${place.lon}`}>
+                <button
+                  type="button"
+                  onClick={() => handleSelectCandidate(place)}
+                  className="flex min-h-11 w-full flex-wrap items-baseline gap-x-2 rounded-xl border-2 border-slate-300 px-4 py-2 text-left text-base hover:border-blue-700 hover:bg-blue-50"
+                >
+                  <span className="font-bold">{place.name}</span>
+                  {place.region && place.region !== place.name && (
+                    <span className="text-slate-700">{place.region}</span>
+                  )}
+                </button>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-3 text-base text-slate-700">見つからないときは「那覇市」「府中市 東京」のように、市の名前や都道府県もつけて検索してください。</p>
+        </section>
+      )}
+
       {/* 天気の表示とカレンダー */}
       {weather && selectedDay ? (
         <div className={`mt-4 flex flex-col gap-4 ${loading ? "opacity-50" : ""}`}>
@@ -206,7 +255,8 @@ export default function Home() {
         </div>
       ) : (
         !loading &&
-        !error && (
+        !error &&
+        !candidates && (
           <p className="mt-4 rounded-xl bg-white p-4 text-base text-slate-700">
             都市名を入れて「検索」を押すか、「現在地の天気を見る」を押してください。
           </p>
