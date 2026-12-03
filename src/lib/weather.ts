@@ -33,6 +33,24 @@ export type WeatherResponse = {
   days: DayWeather[];
 };
 
+// 都市名の検索で見つかった場所（候補）
+export type Place = {
+  name: string; // 地名（例：那覇市）
+  region: string | null; // 日本なら都道府県（例：沖縄県）。外国なら州や国
+  lat: number;
+  lon: number;
+};
+
+// 合いそうな候補が複数あるときに Route Handler が返す JSON の形
+export type CandidatesResponse = {
+  candidates: Place[];
+};
+
+// 画面に出す地名：「那覇市（沖縄県）」の形。地名と都道府県が同じ（東京都・北海道）ならひとつだけ
+export function placeLabel(place: Place): string {
+  return place.region && place.region !== place.name ? `${place.name}（${place.region}）` : place.name;
+}
+
 export type WeatherError = {
   message: string;
 };
