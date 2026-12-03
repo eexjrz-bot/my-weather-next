@@ -5,7 +5,7 @@
 //   /api/weather?city=東京        … 都市名で検索
 //   /api/weather?lat=35.6&lon=139.7 … 緯度・経度（現在地）で検索
 import type { NextRequest } from "next/server";
-import type { DayWeather, WeatherError, WeatherResponse } from "@/lib/weather";
+import type { DayWeather, HourWeather, WeatherError, WeatherResponse } from "@/lib/weather";
 
 const BASE = "https://api.openweathermap.org";
 
@@ -19,7 +19,13 @@ type OwmCurrent = {
   weather: OwmWeather[];
   main: OwmMain;
 };
-type OwmForecastItem = { dt: number; pop: number; weather: OwmWeather[]; main: OwmMain };
+type OwmForecastItem = {
+  dt: number;
+  pop: number;
+  weather: OwmWeather[];
+  main: OwmMain;
+  wind: { speed: number };
+};
 type OwmForecast = { list: OwmForecastItem[] };
 type OwmGeo = { name: string; local_names?: Record<string, string>; lat: number; lon: number };
 
@@ -66,6 +72,18 @@ function localHour(unixSeconds: number, tzOffset: number): number {
   return new Date((unixSeconds + tzOffset) * 1000).getUTCHours();
 }
 
+// 3 時間ごとの予報を、画面で使う形（現地の時刻つき）にする
+function toHour(item: OwmForecastItem, tz: number): HourWeather {
+  return {
+    hour: localHour(item.dt, tz),
+    conditionId: item.weather[0].id,
+    pop: Math.round(item.pop * 100),
+    humidity: item.main.humidity,
+    temp: Math.round(item.main.temp),
+    wind: Math.round(item.wind.speed * 10) / 10,
+  };
+}
+
 // 現在の天気と 3 時間ごとの予報を、1 日ずつにまとめる
 function buildDays(current: OwmCurrent, forecast: OwmForecast): DayWeather[] {
   const tz = current.timezone;
@@ -84,6 +102,7 @@ function buildDays(current: OwmCurrent, forecast: OwmForecast): DayWeather[] {
 
   return dates.map((date) => {
     const items = byDate.get(date)!;
+    const hours = items.map((i) => toHour(i, tz));
     const maxPop = items.length > 0 ? Math.max(...items.map((i) => i.pop)) : (forecast.list[0]?.pop ?? 0);
 
     if (date === today) {
@@ -99,6 +118,7 @@ function buildDays(current: OwmCurrent, forecast: OwmForecast): DayWeather[] {
         tempMin: Math.round(Math.min(...temps)),
         humidity: current.main.humidity,
         pop: Math.round(maxPop * 100),
+        hours,
       };
     }
 
@@ -116,6 +136,7 @@ function buildDays(current: OwmCurrent, forecast: OwmForecast): DayWeather[] {
       tempMin: Math.round(Math.min(...items.map((i) => i.main.temp_min))),
       humidity: Math.round(items.reduce((sum, i) => sum + i.main.humidity, 0) / items.length),
       pop: Math.round(maxPop * 100),
+      hours,
     };
   });
 }
@@ -170,6 +191,8 @@ export async function GET(request: NextRequest) {
 
     const body: WeatherResponse = {
       cityName: cityName ?? current.name ?? "現在地",
+      lat,
+      lon,
       days: buildDays(current, forecast),
     };
     return Response.json(body);
